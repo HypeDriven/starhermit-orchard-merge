@@ -1,0 +1,41 @@
+# Aim left without dropping and let the per-fruit gauge release the first piece.
+# viewport 1366x900
+until 360 =▶ Play
+frames 80
+click =Challenge
+until 120 Quick harvest
+frames 14
+click Quick harvest
+until 300 =Go!
+expect Goal 450 · 45s left
+expect Auto-drop in 4.0s
+frames 34
+key ArrowLeft 1
+frames 1
+key ArrowLeft 1
+frames 1
+key ArrowLeft 1
+frames 1
+key ArrowLeft 1
+frames 1
+key ArrowLeft 1
+frames 1
+key ArrowLeft 1
+frames 1
+key ArrowLeft 1
+frames 1
+key ArrowLeft 1
+frames 1
+key ArrowLeft 1
+frames 1
+key ArrowLeft 1
+frames 1
+until 300 Auto-drop in 0.1s
+expect Empty
+expect Goal 450 · 42s left
+until 24 at x 5.0
+expect Auto-drop in 4.0s
+expect Goal 450 · 41s left
+until 60 Auto-drop in 3.9s
+click =Drop
+until 45 Orange (tier 4)

@@ -40,8 +40,8 @@ async function api(port, pathname, init) {
 
 // A run the client could actually have produced: continuous ticks, drops
 // recorded with the tick they landed on.
-function buildReplay(seed, difficulty, drops) {
-  const s = R.newGame(seed, { difficulty });
+function buildReplay(seed, difficulty, drops, rulesVersion = R.RULES_VERSION) {
+  const s = R.newGame(seed, { difficulty, rulesVersion });
   const commands = [];
   for (let i = 0; i < drops; i++) {
     while (!R.legalActions(s).drop && s.status === 'active') R.step(s);
@@ -53,7 +53,7 @@ function buildReplay(seed, difficulty, drops) {
     commands.push({ kind: 'drop', x, tick: s.tick });
   }
   for (let i = 0; i < 300 && s.status === 'active'; i++) R.step(s);
-  return { seed, difficulty, commands, finalTick: s.tick, finalHash: R.stateHash(s), score: s.score };
+  return { seed, difficulty, rulesVersion, commands, finalTick: s.tick, finalHash: R.stateHash(s), score: s.score };
 }
 
 test('server API and static serving', async (t) => {
@@ -110,6 +110,16 @@ test('server API and static serving', async (t) => {
     assert.strictEqual(r.json.ok, true);
     assert.strictEqual(r.json.entry.score, replay.score);
     assert.ok(r.json.rank >= 1);
+  });
+
+  await t.test('a saved version 1 run still validates and identifies its rules', async () => {
+    const { rulesVersion, ...legacy } = buildReplay(4242, 'normal', 6, 1);
+    const r = await api(port, '/api/v1/scores', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'legacy', scope: 'score-chase', ...legacy }),
+    });
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.json.entry.rulesVersion, rulesVersion);
   });
 
   await t.test('rejects an inflated score', async () => {

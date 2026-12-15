@@ -51,6 +51,8 @@ export const CHALLENGES = [
     goals: { targetScore: 1500, timeLimitTicks: 3600 }, difficulty: 'normal' },
   { id: 'high-line', name: N('High warning line'), desc: N('Hard pool, no mercy: reach tier 7 with ≤ 35 drops.'),
     goals: { requireTier: 7, maxDrops: 35 }, difficulty: 'hard' },
+  { id: 'quick-harvest', name: N('Quick harvest'), desc: N('Score 450 in 45 seconds. Each fruit drops itself after four seconds of aiming.'),
+    goals: { targetScore: 450, timeLimitTicks: 2700, dropGaugeTicks: 240 }, difficulty: 'normal' },
 ];
 
 export const MODE_NAMES = { learn: N('Learn'), journey: N('Journey'), daily: N('Daily'), practice: N('Practice'), challenge: N('Challenge') };

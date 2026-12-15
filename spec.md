@@ -1,6 +1,6 @@
 # Orchard Merge — Product and Game Specification
 
-**Document status:** running specification of the game as built (StarHermit engine 1.55.0 port).
+**Document status:** running specification of the game as built (StarHermit engine 1.62.0 port).
 **Game index:** 19  
 **Genre:** Physics merge puzzle  
 **Players:** 1 player; optional asynchronous score comparison  
@@ -37,13 +37,15 @@ The repeated loop is: **aim a drop, release, simulate settling, merge equal obje
 
 Score each merge by tier; end only after an object remains above the warning line for a grace period. Results show a component breakdown rather than one unexplained total. Store integers for score and simulation units; format values only in presentation. Ties use, in order: primary objective completion, fewer invalid actions, lower authoritative elapsed time, then stable session identifier.
 
+Two Pumpkins burst on contact for 1,500 base points and clear nearby Cherries, Strawberries, and Plums. Each merge opens a 1.5-second ripe window. A merge inside that window renews it and adds another 25% bonus, up to double points. Merges that create a Peach or larger alternate between earning Shake and Lift. Shake jostles the fruit in the crate. Lift removes one selected Cherry, Strawberry, or Plum. Each earned tool can be used once.
+
 ### Modes
 
 - **Learn:** interactive lessons introduce one rule at a time and require the player to perform the action.
 - **Journey:** authored progression with gradually combined mechanics and periodic mastery stages.
 - **Daily:** one shared seed and ruleset per UTC day, from the device clock (UTC).
 - **Practice:** selectable difficulty, restart, undo where rules permit, and no effect on competitive rating.
-- **Challenge:** constrained goals such as move limits, speed targets, altered layouts, or restricted tools.
+- **Challenge:** constrained goals such as move limits, speed targets, altered layouts, or restricted tools. Quick Harvest asks for 450 points in 45 seconds and automatically drops the preview at the current aim after four seconds of aiming.
 - **Score chase:** asynchronous global and friends comparisons using validated seeds and rulesets.
 
 ### Difficulty and content generation
@@ -187,7 +189,7 @@ The old frosted (blurred) overlay backdrop on High/Ultra is not ported: the card
 ## 6. StarHermit integration
 
 ### Packaging and launch
-- `starhermit.txt`: `launch=index.html` (the loader `npm run package` writes with `starhermit package --web .`, with `starhermit-files.json`), `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities `platform,storage,clipboard`, `server=score-script.js`, `control.*` and `engine.gamepad.*` per action. `.starhermitignore` leaves out tests, tools, `server.js`, docs and source art.
+- `starhermit.txt`: `launch=index.html` (the loader `npm run package` writes with `starhermit package --web .`, with `starhermit-files.json`), `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.62.0`, `engine.minor=62`, capabilities `platform,storage,clipboard`, `server=score-script.js`, `control.*` and `engine.gamepad.*` per action. `.starhermitignore` leaves out tests, tools, `server.js`, docs and source art.
 - Signing in, the session and token renewal are the runtime's; a guest can sign in from the title (**Sign in with StarHermit**, `requestSignIn`). A session that ends shows the "signed out" toast; play continues on the device.
 
 ### Identity, preferences, and progress
@@ -271,9 +273,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.62.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.62.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 Browser rendering uses the engine's asynchronous pipeline creation so newly encountered materials do not stall the page. Native play retains the engine's synchronous pipeline behavior.
 
@@ -281,4 +283,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+At the lowest graphics levels, slow devices use the engine’s resolution and quality budget. Fruit poses interpolate between fixed simulation steps. A new or merged fruit appears at its rules position, and pausing displays the exact simulation pose.

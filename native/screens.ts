@@ -33,9 +33,9 @@ import { account, N, T } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import {
   app, canDrop, canUndo, closeHelp, closeSettings, copyInvite, dailyDone, fresh, gotoTitle, journeyStage, lbLine, leaveRun,
-  nextStage, objectiveText, openHelp, openSettings, openSetup, options, pauseGame, play, pointerActivation, restartRun,
+  liftFruit, nextStage, objectiveText, openHelp, openSettings, openSetup, options, pauseGame, play, pointerActivation, restartRun,
   resultsHeadline, resumeGame, resumeRun, run, save, setAim, showHint, signIn, skipSettle, startChallenge, startSetup,
-  startStage, tierName, tryDrop, undo,
+  selectLift, shakeCrate, startStage, tierName, tryDrop, undo,
 } from "./main.ts";
 
 // ------------------------------------------------------------------ layout and helpers
@@ -316,6 +316,7 @@ function resultsCard(w: number): void {
   heading("h2", resultsHeadline(), w);
   const rows: [string, string, boolean][] = [
     [T("Merge score"), String(bd.mergeScore), false],
+    ...(bd.ripeBonus ? [[T("Ripe bonus"), String(bd.ripeBonus), false] as [string, string, boolean]] : []),
     [T("Max tier bonus"), String(bd.maxTierBonus), false],
     [T("Total"), String(bd.total), true],
     [T("Drops"), String(bd.drops), false],
@@ -381,6 +382,8 @@ function helpCard(w: number): void {
   heading("h2", T("How to play"), w);
   const panels: [string, string][] = [
     [T("Drop"), T("Aim along the top of the crate, release to drop the current fruit. Matching tiers merge into the next tier and score points (tier² × 5).")],
+    [T("Ripe bonus"), T("Merge again before the ring runs out to earn bonus points. Two pumpkins burst on contact and clear nearby small fruit.")],
+    [T("Tools"), T("Merging into a Peach or larger earns a tool. Shake jostles the crate. Lift removes one small fruit you choose.")],
     [T("Warning line"), T("If settled fruit stays above the glowing line for the grace period, the run overflows and ends.")],
     [T("Controls"), rich(T(HELP_CONTROLS))],
     [T("Modes"), rich(T(HELP_MODES))],
@@ -460,11 +463,12 @@ function rightRail(w: number): void {
     c(fruitText(s.currentTier), "fruit-big", "now-fruit");
     c(T("Next"), "small", "next-h");
     c(fruitText(s.nextTier), "fruit-big", "next-fruit");
+    fruitTimers(iw, true);
   }, { width: w, spacing: 2, align: "center" });
   ui.style(__l10nStyle("panel"), __l10nStyle({ width: w })).id("control-panel").column(T("Controls"), () => {
     para(T("Aim"), iw, "p", "aim-h");
     aimSlider("aim-slider", iw);
-    button({ id: "btn-drop", text: T("Drop"), cls: "primary", kbd: firstKey("drop"), disabled: !canDrop(), act: () => tryDrop(run.aimX) }, iw);
+    button({ id: "btn-drop", text: T("Drop"), cls: "primary", disabled: !canDrop(), act: () => tryDrop(run.aimX) }, iw);
     flow("rail-row1", [
       { id: "btn-undo", text: T("Undo"), kbd: firstKey("undo"), tip: T("Undo (practice)"), disabled: !canUndo(), act: undo },
       { id: "btn-hint", text: T("Hint"), kbd: firstKey("hint"), tip: T("Hint"), act: showHint },
@@ -473,7 +477,68 @@ function rightRail(w: number): void {
       { id: "btn-skip", text: T("Skip"), kbd: "⏩", tip: T("Fast-forward settling"), act: skipSettle },
       { id: "btn-pause", text: T("Pause"), kbd: firstKey("pause"), act: pauseGame },
     ], iw);
+    toolControls(iw);
   }, { width: w, spacing: 10 });
+}
+
+function fruitTimers(w: number, reserveRipeSpace = false): void {
+  const s = run.state!;
+  const ripe = Math.max(0, s.ripeUntil - s.tick);
+  if (!ripe && reserveRipeSpace) {
+    ui.widget("ripe-space", { role: "none", size: { width: 30, height: 30 }, draw: () => {} });
+  } else if (ripe) {
+    const label = T("Ripe chain {n}", { n: s.ripeChain });
+    ui.row("ripe-window", () => {
+      ui.widget("ripe-ring", {
+        role: "none", size: { width: 30, height: 30 },
+        draw: (rect) => {
+          const radius = rect.width * 0.36, x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+          draw.strokeCircle(x, y, radius, "#535541", 3);
+          const count = Math.ceil(24 * ripe / R.RIPE_TICKS);
+          for (let i = 0; i < count; i++) {
+            const angle = (i / 24 - 0.25) * Math.PI * 2, next = angle + Math.PI / 12;
+            draw.line(x + radius * Math.cos(angle), y + radius * Math.sin(angle),
+              x + radius * Math.cos(next), y + radius * Math.sin(next), "#ffd773", 3);
+          }
+        },
+      });
+      para(label, w - 36, "p", "ripe-label");
+    }, { spacing: 6, align: "center" });
+  }
+  const gauge = s.goals?.dropGaugeTicks;
+  if (gauge) {
+    if (s.goals?.timeLimitTicks && s.goals.targetScore) {
+      const n = Math.max(0, Math.ceil((s.goals.timeLimitTicks - s.tick) / 60));
+      para(T("Goal {score} · {n}s left", { score: s.goals.targetScore, n }), w, "p", "drop-match-clock");
+    }
+    const remaining = Math.min(gauge, Math.max(0, s.dropAtTick - s.tick));
+    para(T("Auto-drop in {n}s", { n: (remaining / 60).toFixed(1) }), w, "small-ink", "drop-gauge-label");
+    ui.widget("drop-gauge", {
+      role: "none", size: { width: Math.min(w, 220), height: 7 },
+      draw: (r) => {
+        draw.roundRect(r.x, r.y, r.width, r.height, r.height / 2, "#50533e");
+        const filled = r.width * (1 - remaining / gauge);
+        if (filled > 0) draw.roundRect(r.x, r.y, filled, r.height, Math.min(filled, r.height) / 2, "#ffd773");
+      },
+    });
+  }
+}
+
+function toolControls(w: number): void {
+  const s = run.state!;
+  if (!s.tools.shake && !s.tools.lift) return;
+  const allowed = R.legalActions(s);
+  flow("tool-buttons", [
+    ...(s.tools.shake ? [{ id: "shake-tool", text: T("Shake ×{n}", { n: s.tools.shake }), disabled: !allowed.shake, act: shakeCrate }] : []),
+    ...(s.tools.lift ? [{ id: "lift-tool", text: run.lifting ? T("Cancel lift") : T("Lift ×{n}", { n: s.tools.lift }), disabled: !allowed.lift && !run.lifting, act: selectLift }] : []),
+  ], w);
+  if (!run.lifting || !allowed.lift) return;
+  const choices = s.fruits.filter((fruit) => fruit.tier <= R.SMALL_FRUIT_MAX).sort((a, b) => a.id - b.id);
+  const index = Math.max(0, choices.findIndex((fruit) => fruit.id === run.liftTarget));
+  const pick = ui.id("lift-target").select(T("Choose a small fruit to lift."), index, choices.map((fruit) =>
+    T("{fruit} at {x}", { fruit: tierName(fruit.tier), x: fruit.x.toFixed(1) })));
+  run.liftTarget = choices[pick]?.id ?? choices[0]!.id;
+  button({ id: "lift-confirm", text: T("Lift this fruit"), act: () => liftFruit(run.liftTarget) }, w);
 }
 function aimSlider(id: string, w: number): void {
   const v = ui.id(id).slider(T("Aim position"), run.aimX, { min: 1, max: 19, step: 0.05, width: w });
@@ -500,6 +565,7 @@ function topBar(L: Layout): void {
           ui.style(__l10nStyle("badge"), __l10nStyle({ width: widths[k]! })).row(`${id}-b`, () => para(text, widths[k]! - 22, cls, id), { width: widths[k]! });
         });
       }, { wrap: true, width: iw, gap: { row: 6, column: 8 }, align: "center" });
+      fruitTimers(iw);
     }, { width: w, spacing: 6 });
     lastSize.set("topbar", r.height / L.sc);
   });
@@ -531,6 +597,7 @@ function thumbTray(L: Layout): void {
         aimSlider("tt-aim", w);
         flow("tray-btns", btns, w, 8, "center");
       }
+      toolControls(w);
     }, { width: w, spacing: 6 });
     lastSize.set("tray", r.height / L.sc);
   });

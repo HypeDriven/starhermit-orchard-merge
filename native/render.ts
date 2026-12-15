@@ -504,7 +504,7 @@ class Bursts {
   private readonly points: Points;
   private readonly data: { vx: number; vy: number; vz: number; life: number }[] = [];
   private readonly rings: Mesh[] = [];
-  private readonly ringLife: { life: number; r: number }[] = [];
+  private readonly ringLife: { life: number; duration: number; r: number }[] = [];
   private readonly col = new Color();
   private next = 0;
   constructor(parent: Group, dotTex: Texture, private readonly count: number) {
@@ -522,10 +522,10 @@ class Bursts {
       ring.visible = false; ring.renderOrder = 3;
       parent.add(ring);
       this.rings.push(ring);
-      this.ringLife.push({ life: 0, r: 1 });
+      this.ringLife.push({ life: 0, duration: 0.35, r: 1 });
     }
   }
-  fire(x: number, y: number, tier: number, radius: number, hex: string): void {
+  fire(x: number, y: number, tier: number, radius: number, hex: string, duration = 0.35): void {
     const pos = this.points.geometry.getAttribute("position") as BufferAttribute;
     const colA = this.points.geometry.getAttribute("color") as BufferAttribute;
     // The old CanvasTexture-era colours: three's Color.set(hex) gives linear values (sRGB decoded).
@@ -549,7 +549,7 @@ class Bursts {
     const ring = this.rings[idx]!;
     ring.visible = true;
     ring.position.set(x, y, 0.2);
-    this.ringLife[idx] = { life: 0.35, r: radius };
+    this.ringLife[idx] = { life: duration, duration, r: radius };
     // Above 1.0 so it passes the bloom threshold; tone mapping keeps it tasteful.
     (ring.material as MeshBasicMaterial).color.copy(c).multiplyScalar(2.2).addScalar(0.15);
   }
@@ -571,7 +571,7 @@ class Bursts {
       const u = this.ringLife[i]!;
       u.life -= dt;
       if (u.life <= 0) { ring.visible = false; return; }
-      const k = 1 - u.life / 0.35;
+      const k = 1 - u.life / u.duration;
       ring.scale.setScalar(u.r * (1 + k * 1.2));
       (ring.material as MeshBasicMaterial).opacity = (1 - k) * 0.9;
     });
@@ -610,8 +610,29 @@ export function applyLook(next: Look, colors: (string | null)[]): void {
 
 // ------------------------------------------------------------------ per frame
 let aspectFit = -1;
+let previousState: State | null = null;
+const previousFruit = new Map<number, number>();
+const previousCoordinates: number[] = [];
+
+/** Keep the pose before the last rules step; merges create new IDs. */
+export function captureFruitPositions(state: State): void {
+  previousState = state;
+  previousFruit.clear();
+  let offset = 0;
+  for (const { id, x, y } of state.fruits) {
+    previousFruit.set(id, offset);
+    previousCoordinates[offset++] = x;
+    previousCoordinates[offset++] = y;
+  }
+}
+
+export function clearFruitPositions(): void {
+  previousState = null;
+  previousFruit.clear();
+}
+
 /** The drop preview's x and whether it shows (the run is live and a drop is allowed). */
-export interface View { state: State | null; aimX: number; preview: boolean; hot: boolean }
+export interface View { state: State | null; aimX: number; preview: boolean; hot: boolean; interpolation: number }
 
 /** syncMeshes: the fruit (with the pop-in), the drop preview, the warning line's glow and the hint's bob. */
 function sync(v: View): void {
@@ -626,6 +647,7 @@ function sync(v: View): void {
   // a new/restored/undone state or a rebuilt scene syncs without pop-in
   if (s !== lastStateRef) { lastStateRef = s; freshSync = true; }
   const pop = motionOK() && !freshSync;
+  const interpolate = s === previousState && !freshSync && v.interpolation < 1;
   const seen = new Set<number>();
   for (const f of s.fruits) {
     seen.add(f.id);
@@ -635,8 +657,11 @@ function sync(v: View): void {
       m.userData.born = pop ? t : 0;
     }
     m.visible = true;
-    m.position.set(f.x, f.y, 0);
-    m.rotation.z = -f.x * 0.05;
+    const before = interpolate ? previousFruit.get(f.id) : undefined;
+    const x = before === undefined ? f.x : f.x + (previousCoordinates[before]! - f.x) * (1 - v.interpolation);
+    const y = before === undefined ? f.y : f.y + (previousCoordinates[before + 1]! - f.y) * (1 - v.interpolation);
+    m.position.set(x, y, 0);
+    m.rotation.z = -x * 0.05;
     const born = m.userData.born as number;
     if (born) {
       // short ease-out-back pop for fruit that just appeared (cosmetic; physics is unchanged)
@@ -716,6 +741,11 @@ export function merged(x: number, y: number, tier: number): void {
   if (!motionOK()) return;
   shakeAmp = Math.min(0.5, 0.1 + tier * 0.03);
   bursts?.fire(x, y, tier, TIER_R[tier]!, palette[tier] ?? "#ffffff");
+}
+export function pumpkinBurst(x: number, y: number, tier: number): void {
+  if (!motionOK()) return;
+  shakeAmp = 0.5;
+  bursts?.fire(x, y, tier, R.PUMPKIN_BURST_RADIUS / 2.2, "#ffbd61", 0.75);
 }
 /** showHint: the marker over the hinted column for 2.5 s. */
 export function showHint(x: number): void {

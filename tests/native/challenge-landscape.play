@@ -16,7 +16,8 @@ repeat 4000 until =Retry
 end
 frames 30
 save land-results
-expect Out of moves!
+expect Goal complete!
+expect Ripe bonus
 touch =Retry
 until 300 =Drop
 frames 200

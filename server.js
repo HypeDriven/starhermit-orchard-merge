@@ -85,18 +85,28 @@ function saveBoard(board) {
 const MAX_REPLAY_TICKS = 200000; // ~55 minutes of simulated play
 
 function validateReplay(p) {
+  const current = validateReplayVersion(p);
+  if (p?.rulesVersion != null || current.ok || !['hash-mismatch', 'score-mismatch', 'illegal-command'].includes(current.error)) return current;
+  const legacy = validateReplayVersion({ ...p, rulesVersion: 1 });
+  return legacy.ok ? legacy : current;
+}
+
+function validateReplayVersion(p) {
   if (!p || typeof p !== 'object') return { ok: false, error: 'malformed' };
   if (typeof p.seed !== 'number' || !Number.isFinite(p.seed)) return { ok: false, error: 'bad-seed' };
   const seed = p.seed >>> 0;
   const difficulty = rules.DROP_POOLS[p.difficulty] ? p.difficulty : null;
   if (!difficulty) return { ok: false, error: 'bad-difficulty' };
+  if (p.rulesVersion != null && p.rulesVersion !== 1 && p.rulesVersion !== rules.RULES_VERSION) {
+    return { ok: false, error: 'bad-rules-version' };
+  }
   if (!Array.isArray(p.commands) || p.commands.length > 5000) return { ok: false, error: 'bad-commands' };
   if (!Number.isInteger(p.score) || p.score < 0 || p.score > 1e9) return { ok: false, error: 'bad-score' };
   if (p.finalTick != null && (!Number.isInteger(p.finalTick) || p.finalTick < 0 || p.finalTick > MAX_REPLAY_TICKS)) {
     return { ok: false, error: 'bad-final-tick' };
   }
 
-  const s = rules.newGame(seed, { difficulty, goals: p.goals || null });
+  const s = rules.newGame(seed, { difficulty, goals: p.goals || null, rulesVersion: p.rulesVersion });
   const advanceTo = (tick) => {
     if (tick > MAX_REPLAY_TICKS) return false;
     while (s.tick < tick && s.status === 'active') rules.step(s);
@@ -104,13 +114,16 @@ function validateReplay(p) {
   };
 
   for (const cmd of p.commands) {
-    if (!cmd || cmd.kind !== 'drop' || typeof cmd.x !== 'number' || !Number.isFinite(cmd.x)) {
+    const validDrop = cmd?.kind === 'drop' && Number.isFinite(cmd.x);
+    const validShake = cmd?.kind === 'shake' && s.version >= 2;
+    const validLift = cmd?.kind === 'lift' && s.version >= 2 && Number.isInteger(cmd.id) && cmd.id >= 1;
+    if (!validDrop && !validShake && !validLift) {
       return { ok: false, error: 'bad-command' };
     }
     if (!Number.isInteger(cmd.tick) || cmd.tick < s.tick) return { ok: false, error: 'bad-command-tick' };
     if (!advanceTo(cmd.tick)) return { ok: false, error: 'replay-too-long' };
     if (s.status !== 'active') return { ok: false, error: 'illegal-command' };
-    if (!rules.applyCommand(s, { kind: 'drop', x: cmd.x })) return { ok: false, error: 'illegal-command' };
+    if (!rules.applyCommand(s, cmd)) return { ok: false, error: 'illegal-command' };
   }
   // tail simulation up to the tick the client reported as final
   if (Number.isInteger(p.finalTick) && !advanceTo(p.finalTick)) {
@@ -121,7 +134,7 @@ function validateReplay(p) {
     return { ok: false, error: 'hash-mismatch' };
   }
   if (p.score !== s.score) return { ok: false, error: 'score-mismatch' };
-  return { ok: true, score: s.score, ticks: s.tick, drops: s.drops, maxTier: s.maxTier };
+  return { ok: true, score: s.score, ticks: s.tick, drops: s.drops, maxTier: s.maxTier, rulesVersion: s.version };
 }
 
 // ---- HTTP server ---------------------------------------------------------------
@@ -163,7 +176,7 @@ const server = http.createServer(async (req, res) => {
       date: body.scope === 'daily' ? new Date().toISOString().slice(0, 10) : undefined,
       seed: (body.replay || body).seed >>> 0,
       difficulty: (body.replay || body).difficulty,
-      rulesVersion: rules.RULES_VERSION,
+      rulesVersion: v.rulesVersion,
       score: v.score, ticks: v.ticks, drops: v.drops, maxTier: v.maxTier,
       at: Date.now(),
     };

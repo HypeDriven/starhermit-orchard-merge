@@ -92,7 +92,7 @@ test('journey stages and challenges are the browser build\'s', () => {
   assert.equal(s0.seed, R.hashStr('journey-0'));
   assert.deepEqual(s39.goals, { targetScore: 200 + 39 * 160, requireTier: 8, maxDrops: 40 + Math.floor(39 * 1.5) });
   assert.equal(s39.difficulty, 'hard');
-  assert.deepEqual(P.CHALLENGES.map((c) => c.id), ['move-limit', 'time-limit', 'high-line']);
+  assert.deepEqual(P.CHALLENGES.map((c) => c.id), ['move-limit', 'time-limit', 'high-line', 'quick-harvest']);
   for (const pal of Object.values(P.PALETTES)) assert.equal(pal.length, 11);
   assert.equal(Object.keys(P.ACHIEVEMENTS).length, 5);
 });

@@ -4,6 +4,73 @@ const test = require('node:test');
 const assert = require('node:assert');
 const R = require('../src/rules.js');
 
+function addFruit(s, tier, x, y) {
+  const id = s.nextId++;
+  s.fruits.push({ id, tier, x, y, vx: 0, vy: 0, age: 60 });
+  return id;
+}
+
+test('pumpkins burst, clearing nearby small fruit and retaining distant fruit', () => {
+  for (const version of [1, R.RULES_VERSION]) {
+    const s = R.newGame(7, { rulesVersion: version });
+    addFruit(s, 10, 5.4, 5.4);
+    addFruit(s, 10, 14, 5.4);
+    const nearby = addFruit(s, 1, 9.7, 11);
+    const distant = addFruit(s, 3, 18.5, 23);
+    R.step(s);
+    assert.deepStrictEqual(s.fruits.map((f) => f.id), version === 1 ? [1, 2, nearby, distant] : [distant]);
+    assert.strictEqual(s.score, version === 1 ? 0 : 1500);
+  }
+});
+
+test('ripe merges renew the window and expiry resets the bonus', () => {
+  const s = R.newGame(8);
+  const mergeCherries = () => {
+    addFruit(s, 1, 7, 4);
+    addFruit(s, 1, 8.5, 4);
+    R.step(s);
+    s.fruits = [];
+  };
+  mergeCherries();
+  const firstDeadline = s.ripeUntil;
+  mergeCherries();
+  assert.strictEqual(s.ripeChain, 2);
+  assert.strictEqual(s.ripeUntil, firstDeadline + 1);
+  assert.strictEqual(R.scoreBreakdown(s).ripeBonus, 5);
+  while (s.tick < s.ripeUntil) R.step(s);
+  mergeCherries();
+  assert.strictEqual(s.ripeChain, 1);
+  assert.strictEqual(s.score, 65);
+});
+
+test('large merges award one-use tools that survive a snapshot', () => {
+  const s = R.newGame(9);
+  for (const y of [4, 16]) {
+    addFruit(s, 6, 7, y);
+    addFruit(s, 6, 10, y);
+    R.step(s);
+  }
+  const small = addFruit(s, 2, 15, 2);
+  const restored = R.restore(R.snapshot(s));
+  assert.strictEqual(R.stateHash(restored), R.stateHash(s));
+  assert.deepStrictEqual(restored.tools, { shake: 1, lift: 1 });
+  assert.ok(!R.applyCommand(restored, { kind: 'lift', id: restored.fruits[0].id }));
+  assert.strictEqual(restored.tools.lift, 1);
+  assert.ok(R.applyCommand(restored, { kind: 'shake' }));
+  assert.ok(R.applyCommand(restored, { kind: 'lift', id: small }));
+  assert.ok(restored.fruits.every((f) => f.id !== small && f.vy > 0));
+  assert.deepStrictEqual(restored.tools, { shake: 0, lift: 0 });
+});
+
+test('the aiming window starts after drop cooldown and survives restore', () => {
+  const s = R.newGame(10, { goals: { dropGaugeTicks: 240 } });
+  assert.strictEqual(s.dropAtTick, 240);
+  while (s.tick < 240) R.step(s);
+  assert.ok(R.applyCommand(s, { kind: 'drop', x: 6 }));
+  assert.strictEqual(s.dropAtTick, 510);
+  assert.strictEqual(R.restore(R.snapshot(s)).dropAtTick, 510);
+});
+
 test('newGame is deterministic for a seed', () => {
   const a = R.newGame(1234);
   const b = R.newGame(1234);

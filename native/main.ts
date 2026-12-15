@@ -20,7 +20,7 @@ import {
 import { isDown, onAction, onPointerButton, onPointerMove, onTouch, vibrate } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onSessionEnded, requestSignIn } from "starhermit:platform";
-import { R, type Goals, type State } from "./rules.ts";
+import { R, type Goals, type RulesCommand, type State } from "./rules.ts";
 import * as P from "../src/progress.js";
 import * as audio from "./audio.ts";
 import { account, N, T } from "./i18n.ts";
@@ -64,7 +64,9 @@ export const save = (): platform.Save => platform.save;
 export const tierName = (tier: number): string => (P.TIER_NAMES[tier] ? T(P.TIER_NAMES[tier]!) : "—");
 export function announce(text: string): void { if (text) ui.announce(text.slice(0, 480)); }
 /** A notice at the window's bottom; a press still reaches the crate. */
-export function toast(text: string): void { ui.toast!(text, { duration: 3.2, style: ["toast", "toast-text"], dismissible: false, position: "bottom" }); }
+export function toast(text: string, position: "top" | "bottom" = "bottom"): void {
+  ui.toast!(text, { duration: 3.2, style: ["toast", "toast-text"], dismissible: false, position });
+}
 export const motionOK = (): boolean => !preferences().reducedMotion;
 
 // ------------------------------------------------------------------ screens
@@ -82,9 +84,11 @@ export const run = {
   mode: "practice" as Mode,
   modeOpts: { seed: 0, difficulty: "normal" } as ModeOpts,
   phase: "title" as Phase,
-  commands: [] as { kind: "drop"; x: number; tick: number }[],
+  commands: [] as (RulesCommand & { tick: number })[],
   undoStack: [] as ReturnType<typeof R.snapshot>[],
   aimX: WORLD_W / 2,
+  lifting: false,
+  liftTarget: 0,
   tutorialStep: -1,
   ranked: false,
   pausedMs: 0,
@@ -113,6 +117,7 @@ export function newRun(mode: Mode, modeOpts: ModeOpts): void {
   run.modeOpts = modeOpts;
   run.state = R.newGame(modeOpts.seed, { difficulty: modeOpts.difficulty, goals: modeOpts.goals || null });
   run.commands = [];
+  run.lifting = false;
   run.undoStack = [];
   setAim(WORLD_W / 2);
   run.ranked = !!modeOpts.ranked;
@@ -144,6 +149,7 @@ export function resumeRun(): void {
   run.mode = r.mode;
   run.modeOpts = r.modeOpts;
   run.commands = r.commands || [];
+  run.lifting = false;
   run.undoStack = [];
   run.state = R.restore(r.snap);
   run.ranked = !!r.modeOpts.ranked;
@@ -161,26 +167,46 @@ export function resumeRun(): void {
   announce(mins === 1 ? T("Resumed. You were away 1 minute.") : T("Resumed. You were away {n} minutes.", { n: mins }));
 }
 
-export function canDrop(): boolean { return run.phase === "active" && !!run.state && R.legalActions(run.state).drop; }
+export function canDrop(): boolean { return run.phase === "active" && !run.lifting && !!run.state && R.legalActions(run.state).drop; }
+
+function submit(command: RulesCommand): boolean {
+  const state = run.state;
+  if (run.phase !== "active" || !state) return false;
+  const before = run.mode === "practice" ? R.snapshot(state) : null;
+  const ok = R.applyCommand(state, command);
+  if (ok) {
+    if (before) {
+      run.undoStack.push(before);
+      if (run.undoStack.length > 20) run.undoStack.shift();
+    }
+    run.commands.push({ ...command, tick: state.tick });
+    serializeResume();
+  }
+  drainEvents();
+  return ok;
+}
 
 export function tryDrop(x: number): void {
   if (run.phase !== "active" || !run.state) return;
   if (!R.legalActions(run.state).drop) { audio.sfx.invalid(); return; }
   const qx = R.quantizeX(x);
-  const before = run.mode === "practice" ? R.snapshot(run.state) : null;
-  const ok = R.applyCommand(run.state, { kind: "drop", x: qx });
-  if (ok) {
-    // only snapshot accepted drops, or undo would pop a command it does not own
-    if (before) {
-      run.undoStack.push(before);
-      if (run.undoStack.length > 20) run.undoStack.shift();
-    }
-    run.commands.push({ kind: "drop", x: qx, tick: run.state.tick });
+  if (submit({ kind: "drop", x: qx })) {
     audio.sfx.drop();
     if (run.mode === "learn" && run.tutorialStep === 0) run.tutorialStep = 1;
-    serializeResume();
   }
-  drainEvents();
+}
+
+export function shakeCrate(): void {
+  if (run.state && R.legalActions(run.state).shake) submit({ kind: "shake" });
+}
+export function selectLift(): void {
+  run.lifting = !run.lifting;
+  run.liftTarget = 0;
+}
+export function liftFruit(id: number): void {
+  const s = run.state;
+  if (s && R.legalActions(s).lift && s.fruits.some((fruit) => fruit.id === id && fruit.tier <= R.SMALL_FRUIT_MAX)
+      && submit({ kind: "lift", id })) run.lifting = false;
 }
 
 export function canUndo(): boolean { return run.mode === "practice" && run.phase === "active" && run.undoStack.length > 0; }
@@ -188,6 +214,7 @@ export function undo(): void {
   if (!canUndo()) { audio.sfx.invalid(); return; }
   run.state = R.restore(run.undoStack.pop()!);
   run.commands.pop();
+  run.lifting = false;
   run.settling = 0;
   app.warn = run.state.aboveLineTicks > 0;
   announce(T("Undid last drop."));
@@ -228,6 +255,21 @@ function drainEvents(): void {
         save().settings.tutorialDone = true;
         platform.persist();
       }
+    } else if (ev.kind === "pumpkin-burst") {
+      render.pumpkinBurst(ev.x!, ev.y!, ev.tier!);
+      audio.sfx.merge(ev.tier!);
+      haptic(60);
+      const text = T("Pumpkin burst! +{points} points. Cleared {n} small fruit.", { points: ev.points!, n: ev.removed! });
+      toast(text, "top");
+      announce(text);
+    } else if (ev.kind === "tool-earned") {
+      const tool = ev.tool === "shake" ? T("Shake") : T("Lift");
+      const text = T("Tool earned: {tool}", { tool });
+      toast(text, "top");
+      announce(text);
+    } else if (ev.kind === "tool-used") {
+      audio.sfx.drop();
+      if (ev.tool === "lift") render.merged(ev.x!, ev.y!, ev.tier!);
     } else if (ev.kind === "warn") {
       audio.sfx.warn();
       app.warn = true;
@@ -281,7 +323,7 @@ function onGameOver(reason: string): void {
   if (run.ranked) {
     const entry = {
       mode: run.mode, score: bd.total, seed: st.seed, difficulty: st.difficulty, hash,
-      replay: { seed: st.seed, difficulty: st.difficulty, goals: st.goals || null, commands: run.commands, finalTick: st.tick },
+      replay: { seed: st.seed, difficulty: st.difficulty, rulesVersion: st.version, goals: st.goals || null, commands: run.commands, finalTick: st.tick },
       date: new Date(platform.nowMs()).toISOString(),
     };
     const lb = s.leaderboard;
@@ -311,6 +353,7 @@ function showResults(): void {
 export function resultsHeadline(): string {
   const heads: Record<string, string> = {
     overflow: N("Crate overflowed!"), "goal-complete": N("Goal complete! 🎉"), "move-limit": N("Out of moves!"), resigned: N("Run resigned"),
+    "time-expired": N("Time's up!"),
   };
   return T(heads[app.result?.reason ?? ""] ?? N("Run over"));
 }
@@ -321,7 +364,6 @@ export function lbLine(): string | null {
 }
 
 export function objectiveText(): string {
-  const st = run.state;
   if (run.mode === "learn") {
     const steps = [
       N("Step 1/3: drop a fruit (aim, then Drop / Space)."),
@@ -335,8 +377,7 @@ export function objectiveText(): string {
     return T("Stage {n}: score {score}, reach {fruit}, within {drops} drops.", { n: run.modeOpts.stageI! + 1, score: g.targetScore!, fruit: tierName(g.requireTier!), drops: g.maxDrops! });
   }
   if (run.mode === "daily") return T("Daily {date} — one ranked run.", { date: platform.utcDate() });
-  if (run.mode === "challenge") return T(run.modeOpts.desc ?? "");
-  void st;
+  if (run.mode === "challenge") return run.state?.goals?.dropGaugeTicks ? T("Quick harvest") : T(run.modeOpts.desc ?? "");
   return T("Practice — relaxed play, undo enabled, not ranked.");
 }
 
@@ -382,6 +423,7 @@ export function gotoTitle(): void {
 export function pauseGame(): void {
   if (run.phase !== "active") return;
   run.phase = "paused";
+  render.clearFruitPositions();
   run.pauseAt = platform.nowMs();
   serializeResume();
   showScreen("pause", "btn-resume");
@@ -439,7 +481,7 @@ onAction((e) => {
       held.action = e.action;
       held.since = 0;
       break;
-    case "drop": if (!uiKeys) tryDrop(run.aimX); break;
+    case "drop": if (!uiKeys && !run.lifting) tryDrop(run.aimX); break;
     case "undo": undo(); break;
     case "hint": showHint(); break;
     case "restart": restartRun(); break;
@@ -477,6 +519,15 @@ onTouch((e) => {
   queued.push({ kind: e.phase === "start" ? "down" : e.phase === "move" ? "move" : e.phase === "end" ? "up" : "cancel", x: e.x, y: e.y });
 });
 function aimTo(x: number, y: number): void { const ax = render.aimAt(x, y); if (ax !== null) setAim(ax); }
+function liftAt(x: number, y: number): void {
+  const hit = run.state?.fruits.filter((fruit) => fruit.tier <= R.SMALL_FRUIT_MAX).find((fruit) => {
+    const point = render.project(fruit.x, fruit.y);
+    const edge = render.project(fruit.x + TIER_R[fruit.tier]!, fruit.y);
+    return Math.hypot(x - point.x, y - point.y) <= Math.max(12, Math.abs(edge.x - point.x));
+  });
+  if (hit) liftFruit(hit.id);
+  else announce(T("Choose a small fruit to lift."));
+}
 function crateInput(): void {
   for (const q of queued.splice(0)) {
     if (q.kind === "cancel") { dragging = false; continue; }
@@ -484,12 +535,16 @@ function crateInput(): void {
       dragging = false;
       if (run.phase !== "active" || app.screen !== null || ui.pointerOver()) continue;
       dragging = true;
-      aimTo(q.x, q.y);
+      if (!run.lifting) aimTo(q.x, q.y);
       ui.setFocus(null);
       continue;
     }
     if (!dragging) continue;
     if (run.phase !== "active") { dragging = false; continue; }
+    if (run.lifting) {
+      if (q.kind === "up") { dragging = false; liftAt(q.x, q.y); }
+      continue;
+    }
     aimTo(q.x, q.y);
     if (q.kind === "up") { dragging = false; tryDrop(run.aimX); }
   }
@@ -529,6 +584,13 @@ onQuit(() => { if (run.phase === "active" || run.phase === "paused") serializeRe
 
 /** The 60 Hz simulation (the browser build's accumulator loop): the countdown, the rules' steps while the run is
  * live (a fast-forward runs up to 240 a frame), the results' delay. */
+function stepRun(s: State): void {
+  render.captureFruitPositions(s);
+  R.step(s);
+  drainEvents();
+  if (s.dropAtTick > 0 && s.tick >= s.dropAtTick && R.legalActions(s).drop) tryDrop(run.aimX);
+}
+
 onFixedUpdate(() => {
   const c = app.countdown;
   if (c && run.phase === "countdown") {
@@ -547,14 +609,12 @@ onFixedUpdate(() => {
   const s = run.state;
   if (!s || run.phase !== "active") return;
   aimRepeat();
-  R.step(s);
-  drainEvents();
+  stepRun(s);
   if (run.settling > 0 && run.state === s) {
     let n = 0;
     while (run.settling > 0 && run.phase === "active" && n < 240) {
       if (settled(s)) { run.settling = 0; break; }
-      R.step(s);
-      drainEvents();
+      stepRun(s);
       run.settling--;
       n++;
     }
@@ -568,11 +628,12 @@ onUpdate((dt) => {
   applyContrast(ui.preferences().highContrast);
   audio.update();
 });
-onRender(__l10nRender(() => {
+onRender(__l10nRender((interpolation) => {
   drawScreens();
   crateInput();
   render.update(frameDt, {
     state: run.state, aimX: run.aimX, preview: canDrop(), hot: !!run.state && run.state.aboveLineTicks > 0,
+    interpolation: run.phase === "active" ? interpolation : 1,
   });
 }));
 

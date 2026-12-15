@@ -7,7 +7,7 @@
  * identical state hashes. Works in Node (server/tests) and the browser.
  */
 
-const RULES_VERSION = 1;
+const RULES_VERSION = 2;
 const TIER_MIN = 1;
 const TIER_MAX = 10;
 const STEP_MS = 1000 / 60;          // fixed simulation step
@@ -22,6 +22,10 @@ const AIR_DAMP = 0.999;
 const SETTLE_SPEED = 2.5;            // below this a fruit counts as settled
 const DROP_COOLDOWN_TICKS = 30;      // input lock after a drop
 const X_QUANTUM = 0.05;              // authoritative input quantization
+const RIPE_TICKS = 90;
+const PEACH_TIER = 7;
+const SMALL_FRUIT_MAX = 3;
+const PUMPKIN_BURST_RADIUS = 8.5;
 
 // radius per tier (deterministic table, not a formula, to keep it inspectable)
 const TIER_R = [0, 0.95, 1.2, 1.5, 1.85, 2.25, 2.7, 3.2, 3.8, 4.5, 5.3];
@@ -65,7 +69,7 @@ function newGame(seed, opts) {
   const difficulty = DROP_POOLS[opts.difficulty] ? opts.difficulty : 'normal';
   const rng = mulberry32(seed >>> 0);
   const s = {
-    version: RULES_VERSION,
+    version: opts.rulesVersion === 1 ? 1 : RULES_VERSION,
     seed: seed >>> 0,
     difficulty,
     tick: 0,
@@ -78,12 +82,18 @@ function newGame(seed, opts) {
     score: 0,
     mergeScore: 0,
     merges: 0,
+    ripeChain: 0,
+    ripeUntil: 0,
+    ripeBonus: 0,
+    tools: { shake: 0, lift: 0 },
+    nextTool: 'shake',
     maxTier: 0,
     drops: 0,
     invalidActions: 0,
     cooldown: 0,                 // ticks until next drop allowed
     aboveLineTicks: 0,
     goals: opts.goals || null,   // {targetScore?, requireTier?, maxDrops?, timeLimitTicks?}
+    dropAtTick: opts.goals?.dropGaugeTicks || 0,
     events: [],                  // drained by the session layer each step
     _rngState: null,
   };
@@ -116,6 +126,8 @@ function legalActions(s) {
     undo: !over,                 // session layer decides if a snapshot exists
     hint: !over && s.fruits.length > 0,
     resign: !over,
+    shake: !over && s.tools.shake > 0 && s.fruits.length > 0,
+    lift: !over && s.tools.lift > 0 && s.fruits.some((f) => f.tier <= SMALL_FRUIT_MAX),
   };
 }
 
@@ -152,8 +164,28 @@ function applyCommand(s, cmd) {
       s.fruits.push({ id: s.nextId++, x, y: WORLD_H - r - 0.5, vx: 0, vy: 0, tier, age: 0 });
       s.drops++;
       s.cooldown = DROP_COOLDOWN_TICKS;
+      if (s.goals?.dropGaugeTicks) s.dropAtTick = s.tick + s.cooldown + s.goals.dropGaugeTicks;
       currentTierDraw(s);
       s.events.push({ kind: 'drop', tier, x });
+      return true;
+    }
+    case 'shake': {
+      if (!legalActions(s).shake) return invalid(s, 'tool-unavailable');
+      s.tools.shake--;
+      for (const fruit of s.fruits) {
+        fruit.vx += fruit.id % 2 ? 4.5 : -4.5;
+        fruit.vy += 10;
+      }
+      s.events.push({ kind: 'tool-used', tool: 'shake' });
+      return true;
+    }
+    case 'lift': {
+      if (!legalActions(s).lift) return invalid(s, 'tool-unavailable');
+      const fruit = s.fruits.find((f) => f.id === cmd.id && f.tier <= SMALL_FRUIT_MAX);
+      if (!fruit) return invalid(s, 'not-small-fruit');
+      s.tools.lift--;
+      s.fruits = s.fruits.filter((f) => f !== fruit);
+      s.events.push({ kind: 'tool-used', tool: 'lift', x: fruit.x, y: fruit.y, tier: fruit.tier });
       return true;
     }
     case 'resign': {
@@ -179,6 +211,29 @@ function endGame(s, reason) {
 }
 
 // ---- simulation ----------------------------------------------------------------
+
+function awardMerge(s, tier, base) {
+  let bonus = 0;
+  if (s.version >= 2) {
+    s.ripeChain = s.tick < s.ripeUntil ? s.ripeChain + 1 : 1;
+    s.ripeUntil = s.tick + RIPE_TICKS;
+    bonus = Math.round(base * Math.min(4, s.ripeChain - 1) / 4);
+    s.ripeBonus += bonus;
+  }
+  s.score += base + bonus;
+  s.mergeScore += base;
+  s.merges++;
+  s.maxTier = Math.max(s.maxTier, tier);
+  return base + bonus;
+}
+
+function dropTool(s, tier) {
+  if (s.version < 2 || tier < PEACH_TIER) return;
+  const tool = s.nextTool;
+  s.nextTool = tool === 'shake' ? 'lift' : 'shake';
+  s.tools[tool]++;
+  s.events.push({ kind: 'tool-earned', tool });
+}
 
 function step(s) {
   if (s.status !== 'active') return;
@@ -213,14 +268,16 @@ function step(s) {
       const dx = b.x - a.x, dy = b.y - a.y;
       const dist2 = dx * dx + dy * dy;
       const minD = ra + rb;
-      if (dist2 >= minD * minD || dist2 === 0) continue;
+      if (dist2 >= minD * minD) continue;
       const dist = Math.sqrt(dist2);
-      if (a.tier === b.tier && a.tier < TIER_MAX && a.age > 10 && b.age > 10
-          && dist < minD * 0.92) {
+      const pumpkins = s.version >= 2 && a.tier === TIER_MAX && b.tier === TIER_MAX;
+      if (a.tier === b.tier && a.age > 10 && b.age > 10 &&
+          (pumpkins || (a.tier < TIER_MAX && dist > 0 && dist < minD * 0.92))) {
         mergePairs.push([a, b]);
         a._dead = b._dead = true;
         continue;
       }
+      if (dist === 0) continue;
       // positional correction + impulse
       const nx = dx / dist, ny = dy / dist;
       const overlap = minD - dist;
@@ -247,21 +304,26 @@ function step(s) {
   // resolve merges (in id order for determinism)
   if (mergePairs.length) {
     for (const [a, b] of mergePairs) {
-      const nt = a.tier + 1;
       const nx = (a.x + b.x) / 2, ny = (a.y + b.y) / 2;
-      const pts = mergePoints(nt);
-      s.score += pts;
-      s.mergeScore += pts;
-      s.merges++;
-      if (nt > s.maxTier) s.maxTier = nt;
-      const nf = { id: s.nextId++, x: nx, y: ny, vx: (a.vx + b.vx) / 2, vy: (a.vy + b.vy) / 2, tier: nt, age: 0 };
       s.fruits = s.fruits.filter(f => f !== a && f !== b);
+      if (a.tier === TIER_MAX) {
+        const total = s.fruits.length;
+        s.fruits = s.fruits.filter((f) => f._dead || f.tier > SMALL_FRUIT_MAX ||
+          (f.x - nx) ** 2 + (f.y - ny) ** 2 > PUMPKIN_BURST_RADIUS ** 2);
+        const points = awardMerge(s, TIER_MAX, 3 * mergePoints(TIER_MAX));
+        s.events.push({ kind: 'pumpkin-burst', tier: TIER_MAX, x: nx, y: ny, points, removed: total - s.fruits.length });
+        continue;
+      }
+      const nt = a.tier + 1;
+      const pts = awardMerge(s, nt, mergePoints(nt));
+      const nf = { id: s.nextId++, x: nx, y: ny, vx: (a.vx + b.vx) / 2, vy: (a.vy + b.vy) / 2, tier: nt, age: 0 };
       // clamp spawn inside the box
       const r = TIER_R[nt];
       nf.x = Math.max(r, Math.min(WORLD_W - r, nf.x));
       nf.y = Math.max(r, Math.min(WORLD_H - r, nf.y));
       s.fruits.push(nf);
       s.events.push({ kind: 'merge', tier: nt, x: nf.x, y: nf.y, points: pts });
+      dropTool(s, nt);
     }
     for (const f of s.fruits) delete f._dead;
   }
@@ -297,7 +359,7 @@ function step(s) {
     }
     if (g.timeLimitTicks && s.tick >= g.timeLimitTicks) {
       const ok = (!g.targetScore || s.score >= g.targetScore);
-      endGame(s, ok ? 'goal-complete' : 'move-limit');
+      endGame(s, ok ? 'goal-complete' : g.dropGaugeTicks ? 'time-expired' : 'move-limit');
       return;
     }
     if (!g.maxDrops && !g.timeLimitTicks && g.targetScore && s.score >= g.targetScore
@@ -330,6 +392,7 @@ function scoreBreakdown(s) {
   const efficiency = s.drops > 0 ? Math.round(s.mergeScore / s.drops) : 0;
   return {
     mergeScore: s.mergeScore,
+    ripeBonus: s.ripeBonus,
     maxTierBonus,
     efficiencyPerDrop: efficiency,
     drops: s.drops,
@@ -350,13 +413,15 @@ function snapshot(s) {
     fruits: s.fruits.map(f => ({ id: f.id, x: f.x, y: f.y, vx: f.vx, vy: f.vy, tier: f.tier, age: f.age })),
     nextId: s.nextId, currentTier: s.currentTier, nextTier: s.nextTier,
     score: s.score, mergeScore: s.mergeScore, merges: s.merges, maxTier: s.maxTier,
+    ripeChain: s.ripeChain, ripeUntil: s.ripeUntil, ripeBonus: s.ripeBonus,
+    tools: { ...s.tools }, nextTool: s.nextTool, dropAtTick: s.dropAtTick,
     drops: s.drops, invalidActions: s.invalidActions, cooldown: s.cooldown,
     aboveLineTicks: s.aboveLineTicks, goals: s.goals, _rngCount: s._rngCount,
   };
 }
 
 function restore(snap) {
-  const s = newGame(snap.seed >>> 0, { difficulty: snap.difficulty, goals: snap.goals });
+  const s = newGame(snap.seed >>> 0, { difficulty: snap.difficulty, goals: snap.goals, rulesVersion: snap.version });
   s.tick = snap.tick; s.status = snap.status; s.terminalReason = snap.terminalReason;
   s.fruits = snap.fruits.map(f => ({ ...f }));
   s.nextId = snap.nextId; s.currentTier = snap.currentTier; s.nextTier = snap.nextTier;
@@ -364,6 +429,12 @@ function restore(snap) {
   s.maxTier = snap.maxTier; s.drops = snap.drops;
   s.invalidActions = snap.invalidActions; s.cooldown = snap.cooldown;
   s.aboveLineTicks = snap.aboveLineTicks; s.events = [];
+  s.ripeChain = snap.ripeChain ?? 0;
+  s.ripeUntil = snap.ripeUntil ?? 0;
+  s.ripeBonus = snap.ripeBonus ?? 0;
+  s.tools = { ...(snap.tools ?? s.tools) };
+  s.nextTool = snap.nextTool ?? 'shake';
+  s.dropAtTick = snap.dropAtTick ?? s.dropAtTick;
   // fast-forward the rng stream to the recorded count
   s._rng = mulberry32(snap.seed >>> 0);
   for (let i = 0; i < snap._rngCount; i++) s._rng();
@@ -374,6 +445,7 @@ function restore(snap) {
 function stateHash(s) {
   const parts = [s.version, s.seed, s.tick, s.status, s.score, s.merges, s.drops,
     s.currentTier, s.nextTier, s.aboveLineTicks, s.invalidActions];
+  if (s.version >= 2) parts.push(s.ripeChain, s.ripeUntil, s.ripeBonus, s.tools.shake, s.tools.lift, s.nextTool, s.dropAtTick);
   for (const f of s.fruits) {
     parts.push(f.id, f.tier, Math.round(f.x * 1000), Math.round(f.y * 1000),
       Math.round(f.vx * 1000), Math.round(f.vy * 1000));
@@ -383,7 +455,7 @@ function stateHash(s) {
 
 const api = {
   RULES_VERSION, TIER_MIN, TIER_MAX, STEP_MS, WORLD_W, WORLD_H, WARN_Y,
-  GRACE_TICKS, TIER_R, DROP_POOLS, X_QUANTUM,
+  GRACE_TICKS, RIPE_TICKS, SMALL_FRUIT_MAX, PUMPKIN_BURST_RADIUS, TIER_R, DROP_POOLS, X_QUANTUM,
   mulberry32, hashStr, quantizeX, mergePoints,
   newGame, legalActions, hint, applyCommand, step, settle,
   scoreBreakdown, snapshot, restore, stateHash,
