@@ -151,7 +151,7 @@
     "favicon.png.ktx2": {"sha256": "2b0a27dbe1bf588e1a07385e66fb082fb20791e11fdfa4870e6d6eb54c745b6a", "size": 87776},
     "icon.png": {"sha256": "ce7c0d7c32be77efebd225e46cbe0a29c8062cb699e16e4a9996c854b67cbf0a", "size": 8892},
     "icon.png.ktx2": {"sha256": "22be849021cbd52ddb39ae896ae2c3731c76c8da1b7b1b34cae99f3d003fc788", "size": 87776},
-    "index.html": {"sha256": "bf6eb87f85cb570d81513ca6688e26677ea17e2b4a322be582da83046f9b10a1", "size": 1785},
+    "index.html": {"sha256": "d83b7693a21f715924a56bc0e981a77c55c52b16522e97bbd41034df325aa227", "size": 1785},
     "native/audio.ts": {"sha256": "319706b33f76a5058796d590d68be53e8fcaec65c8985059dac238e2b48462c2", "size": 4559},
     "native/cursor.ts": {"sha256": "dbfb89db3db0843437b1d7693017e9096b47f6148a3791b056deb3cb9291749c", "size": 988},
     "native/i18n.ts": {"sha256": "70c5f10bb097a5cbc7320ab502ddf088ff8235be587b803fcdd53984b07a87e3", "size": 4574},
@@ -382,7 +382,7 @@
     "src/progress.js": {"sha256": "553f40cf4198f925b5a82cc21dfc0a4b6496e45ff19ee1f6eda6ac023f010c7d", "size": 7147},
     "src/rules.js": {"sha256": "27ac65b3f33b6863f9ab3398d06fdc8d75020ab60f185a25cc78fea84d2b6643", "size": 16747},
     "src/save-merge.js": {"sha256": "c69b20a1368191690627d714ec8d90891688abc8e2c0f2f36f019605b577f954", "size": 2116},
-    "starhermit.txt": {"sha256": "fe833aea3a63eb9d170bedb21dade62dfd9ff8fb51e12755ae4539ceb340f5cb", "size": 1954}
+    "starhermit.txt": {"sha256": "929c06ae5b117cdff684f03647cb00d634c0e98e71eed98eca02c0fbebb489b4", "size": 1954}
   },
   "excluded": ["LICENSE.md", "assets/localization/common.json", "assets/strings.json", "coverart.png", "favicon.svg", "node_modules/", "out/base/LICENSE.md", "out/base/coverart.png", "out/base/favicon.svg", "out/base/package-lock.json", "out/base/package.json", "out/base/server.js", "out/base/spec.md", "out/base/tests/", "out/base/tools/", "out/base/tsconfig.json", "package-lock.json", "package.json", "server.js", "sfx/manifest.json", "sfx/manifest.md", "spec.md", "tests/", "todo.md", "tools/", "tsconfig.json"],
   "format": 1
